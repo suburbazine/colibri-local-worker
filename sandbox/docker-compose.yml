@@ -1,0 +1,57 @@
+services:
+  sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: colibri-dev-sandbox:latest
+    container_name: colibri-dev-sandbox
+    stdin_open: true
+    tty: true
+    working_dir: /workspace
+    user: "1000:1000"
+
+    # Strict filesystem boundary: ONLY the chosen workspace is mounted into the sandbox.
+    volumes:
+      - "${SANDBOX_WORKSPACE:-./workspace}:/workspace"
+      - "sandbox_claude_state:/home/dev/.claude"
+
+    # Reach Colibri running natively on the host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    # Hardening: drop all Linux capabilities except SYS_PTRACE (for gdb/strace RE work).
+    # Remove SYS_PTRACE if you do not need live debugger attach inside the container.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_PTRACE
+
+    # Resource caps so runaway builds/binaries inside the sandbox cannot starve Colibri or the host.
+    mem_limit: 16g
+    cpus: "8.0"
+    pids_limit: 512
+
+    environment:
+      # --- Colibri Anthropic Messages API (used by Claude Code) ---
+      ANTHROPIC_BASE_URL: "http://host.docker.internal:8000"
+      ANTHROPIC_API_KEY: "colibri-local"
+      ANTHROPIC_AUTH_TOKEN: "colibri-local"
+      ANTHROPIC_MODEL: "${COLI_MODEL_ID:-qwen4-35b-a3b-colibri}"
+      ANTHROPIC_DEFAULT_SONNET_MODEL: "${COLI_MODEL_ID:-qwen4-35b-a3b-colibri}"
+      ANTHROPIC_DEFAULT_OPUS_MODEL: "${COLI_MODEL_ID:-qwen4-35b-a3b-colibri}"
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "${COLI_MODEL_ID:-qwen4-35b-a3b-colibri}"
+      CLAUDE_CODE_SUBAGENT_MODEL: "${COLI_MODEL_ID:-qwen4-35b-a3b-colibri}"
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: "${COLI_CTX:-65536}"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      DISABLE_TELEMETRY: "1"
+      DISABLE_ERROR_REPORTING: "1"
+
+      # --- Colibri OpenAI-compatible API (for Python scripts / other CLIs in sandbox) ---
+      OPENAI_BASE_URL: "http://host.docker.internal:8000/v1"
+      OPENAI_API_KEY: "colibri-local"
+      OPENAI_MODEL: "${COLI_MODEL_ID:-qwen4-35b-a3b-colibri}"
+
+volumes:
+  sandbox_claude_state:

@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
+*.jsonl
+.env
+dist/
+*.zip
+sandbox/workspace/*
+!sandbox/workspace/.gitkeep

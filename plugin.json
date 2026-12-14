@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "colibri-local-worker",
+  "displayName": "Colibri Local Worker",
+  "version": "1.4.0",
+  "description": "Offload binary-format analysis, hex-dump inspection, disassembly, and isolated sandboxed coding/RE tasks to a local Colibri LLM server while keeping Gemini strictly in the loop for contextual pre-flight and post-offload review.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Suburbazine",
+    "url": "https://github.com/suburbazine"
+  },
+  "homepage": "https://github.com/suburbazine/colibri-local-worker",
+  "repository": "https://github.com/suburbazine/colibri-local-worker",
+  "keywords": [
+    "colibri",
+    "local-llm",
+    "reverse-engineering",
+    "binary-analysis",
+    "hex-dump",
+    "mcp",
+    "sandbox",
+    "qwen4"
+  ],
+  "suggestedPrompts": [
+    "Check Colibri local worker and Docker sandbox status",
+    "Inspect metadata for this binary and offload header struct recovery to Colibri",
+    "Delegate this decompiled C cleanup task to the local Colibri sandbox agent"
+  ]
+}

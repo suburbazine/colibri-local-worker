@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "colibri-local-worker": {
+      "command": "python3",
+      "args": [
+        "-u",
+        "${PLUGIN_ROOT}/server/colibri_worker_mcp.py"
+      ],
+      "env": {
+        "COLIBRI_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}

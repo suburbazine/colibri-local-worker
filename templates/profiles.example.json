@@ -1,0 +1,17 @@
+{
+  "default_profile": "standard",
+  "profiles": {
+    "standard": {
+      "model_dir": "/path/to/colibri-models/qwen4-35b",
+      "model_id": "qwen4-35b-a3b-colibri",
+      "display_name": "Qwen4-35B-A3B UD-Q4_K_XL (standard)",
+      "description": "Default high-precision model for normal coding and binary/RE offloads."
+    },
+    "ablib": {
+      "model_dir": "/path/to/colibri-models/qwen4-35b-ablib",
+      "model_id": "qwen4-35b-a3b-ablib-colibri",
+      "display_name": "Qwen4-35B-A3B Abliterated UD-Q4_K_XL (exceptional fallback)",
+      "description": "Optional fallback for legitimate Gemini-approved RE/binary slices where standard false-refuses."
+    }
+  }
+}
