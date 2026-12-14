@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -36,20 +37,149 @@ LOG_FILE = SETUP_HOME / "logs" / "serve.log"
 PYTHON_EXE = os.environ.get("COLI_PYTHON") or sys.executable
 
 
-def _health_ok(host: str, port: int) -> bool:
+DEFAULT_IDLE_TIMEOUT_S = 300  # 5 minutes of inactivity before auto-parking
+
+
+def _fetch_health(host: str, port: int) -> dict | None:
     shown = "127.0.0.1" if host in ("0.0.0.0", "") else host
     try:
         req = urllib.request.Request(
             f"http://{shown}:{port}/health",
             headers={"Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
             if resp.status != 200:
-                return False
+                return None
             data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
-            return data.get("status") == "ok"
+            return data if isinstance(data, dict) else None
     except Exception:
-        return False
+        return None
+
+
+def _health_ok(host: str, port: int) -> bool:
+    data = _fetch_health(host, port)
+    return bool(data and data.get("status") == "ok")
+
+
+def _parse_idle_timeout(env: dict[str, str]) -> int:
+    raw = (env.get("COLIBRI_IDLE_TIMEOUT") or "").strip()
+    if not raw:
+        return DEFAULT_IDLE_TIMEOUT_S
+    try:
+        return max(0, int(float(raw)))
+    except ValueError:
+        return DEFAULT_IDLE_TIMEOUT_S
+
+
+def _graceful_park(proc: subprocess.Popen, launcher: str, env: dict[str, str]) -> None:
+    """Gracefully stop Colibri so .coli_usage flushes and VRAM/RAM is released."""
+    try:
+        if ACTIVE_PROFILE_JSON.exists():
+            ACTIVE_PROFILE_JSON.unlink()
+    except OSError:
+        pass
+    stop_env = dict(env)
+    stop_env["COLI_COLOR"] = "0"
+    try:
+        subprocess.run(
+            [PYTHON_EXE, launcher, "stop"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=stop_env,
+            timeout=30,
+            check=False,
+        )
+    except Exception:
+        pass
+    for _ in range(20):
+        if proc.poll() is not None:
+            return
+        time.sleep(0.5)
+    if proc.poll() is None:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        else:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
+def _idle_park_watchdog(
+    proc: subprocess.Popen,
+    host: str,
+    port: int,
+    launcher: str,
+    env: dict[str, str],
+    idle_timeout_s: int,
+    stop_event: threading.Event,
+    log_fh,
+    poll_interval_s: float = 15.0,
+) -> None:
+    """Park Colibri after `idle_timeout_s` seconds with zero active/queued/new requests."""
+    ready_seen = False
+    last_active = time.monotonic()
+    last_counters: tuple[int, int, int, int] | None = None
+
+    def _busy_and_counters(health: dict) -> tuple[bool, tuple[int, int, int, int]]:
+        sched = health.get("scheduler") or {}
+        active = int(sched.get("active") or 0)
+        queued = int(sched.get("queued") or 0)
+        live = health.get("live") or []
+        counters = (
+            int(sched.get("admitted") or 0),
+            int(sched.get("completed") or 0),
+            int(sched.get("failed") or 0),
+            int(sched.get("cancelled") or 0),
+        )
+        return (active > 0 or queued > 0 or len(live) > 0), counters
+
+    while not stop_event.wait(poll_interval_s):
+        if proc.poll() is not None:
+            return
+        health = _fetch_health(host, port)
+        if not health or health.get("status") != "ok":
+            continue
+        busy, counters = _busy_and_counters(health)
+        now = time.monotonic()
+        if not ready_seen:
+            ready_seen = True
+            last_active = now
+            last_counters = counters
+            continue
+        if busy or counters != last_counters:
+            last_active = now
+            last_counters = counters
+            continue
+        idle_s = now - last_active
+        if idle_s >= idle_timeout_s:
+            recheck = _fetch_health(host, port)
+            if recheck and recheck.get("status") == "ok":
+                busy2, counters2 = _busy_and_counters(recheck)
+                if busy2 or counters2 != last_counters:
+                    last_active = time.monotonic()
+                    last_counters = counters2
+                    continue
+            try:
+                log_fh.write(
+                    f"\n--- auto-park {time.strftime('%Y-%m-%d %H:%M:%S')}: "
+                    f"idle {idle_s:.0f}s >= {idle_timeout_s}s "
+                    f"(admitted={counters[0]}, completed={counters[1]}); "
+                    f"stopping Colibri gracefully to free VRAM ---\n"
+                )
+                log_fh.flush()
+            except Exception:
+                pass
+            _graceful_park(proc, launcher, env)
+            return
 
 
 def _clear_stale_pidfile(port: int) -> None:
@@ -135,11 +265,14 @@ def main() -> int:
         env[str(k)] = str(v)
 
     cmd = [PYTHON_EXE, launcher, *args]
+    idle_timeout_s = _parse_idle_timeout(env)
+    poll_s = max(1.0, float(env.get("COLIBRI_IDLE_POLL") or 15.0))
 
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     with LOG_FILE.open("a", encoding="utf-8", errors="replace") as log_fh:
         log_fh.write(
-            f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} (start-colibri.py profile={profile_name}): {' '.join(cmd)}\n"
+            f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} "
+            f"(start-colibri.py profile={profile_name} idle_park={idle_timeout_s}s): {' '.join(cmd)}\n"
         )
         log_fh.flush()
         creationflags = 0x08000000 | 0x00000200 if sys.platform == "win32" else 0
@@ -152,7 +285,22 @@ def main() -> int:
             cwd=str(SETUP_HOME),
             creationflags=creationflags,
         )
-        return proc.wait()
+        stop_event = threading.Event()
+        watchdog: threading.Thread | None = None
+        if idle_timeout_s > 0:
+            watchdog = threading.Thread(
+                target=_idle_park_watchdog,
+                args=(proc, host, port, launcher, env, idle_timeout_s, stop_event, log_fh, poll_s),
+                name="colibri-idle-park",
+                daemon=True,
+            )
+            watchdog.start()
+        try:
+            return proc.wait()
+        finally:
+            stop_event.set()
+            if watchdog is not None:
+                watchdog.join(timeout=2.0)
 
 
 if __name__ == "__main__":

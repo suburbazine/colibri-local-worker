@@ -2,12 +2,16 @@
 """Unit, manifest, and portability/privacy audit tests for colibri-local-worker."""
 from __future__ import annotations
 
+import importlib.util
+import io
 import json
 import os
 import py_compile
 import re
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -176,6 +180,45 @@ class TestMcpServerLogic(unittest.TestCase):
         finally:
             mcp.COLI_SETUP_HOME = orig_home
             mcp.PROFILES_JSON = orig_prof
+
+    def test_idle_park_watchdog_waits_for_load_and_busy(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "start_colibri_tpl", str(REPO_ROOT / "templates" / "start-colibri.py")
+        )
+        assert spec and spec.loader
+        sc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sc)
+
+        class DummyProc:
+            pid = 99999
+
+            def poll(self):
+                return None
+
+        parked: list[tuple[int, str]] = []
+        seq = [
+            None,
+            {"status": "ok", "scheduler": {"active": 1, "queued": 0, "admitted": 1, "completed": 0}, "live": [{"state": "writing"}]},
+            {"status": "ok", "scheduler": {"active": 0, "queued": 0, "admitted": 1, "completed": 1}, "live": []},
+        ]
+        idx = [0]
+
+        def fake_health(_host: str, _port: int):
+            i = idx[0]
+            idx[0] += 1
+            return seq[i] if i < len(seq) else seq[-1]
+
+        sc._fetch_health = fake_health
+        sc._graceful_park = lambda proc, launcher, _env: parked.append((proc.pid, launcher))
+
+        buf = io.StringIO()
+        stop_ev = threading.Event()
+        t0 = time.monotonic()
+        sc._idle_park_watchdog(DummyProc(), "127.0.0.1", 8000, "coli", {}, 1, stop_ev, buf, poll_interval_s=0.1)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(len(parked), 1)
+        self.assertIn("auto-park", buf.getvalue())
+        self.assertGreaterEqual(elapsed, 1.0)
 
 
 if __name__ == "__main__":

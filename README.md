@@ -8,7 +8,8 @@ A self-contained **Google Antigravity plugin** (stdlib-only Python MCP server + 
 2. **Mandatory Gemini-in-the-loop gate:** Every offload requires a `contextual_review` attestation. Gemini inspects safe file metadata first (`colibri_inspect_metadata` — magic bytes, size, line count, SHA-256 prefix, zero raw hex) and refuses unsafe/unauthorized work before anything touches Colibri.
 3. **Timeout-proof background handoff:** Long local prefills or multi-turn agent loops automatically transition to background jobs before Antigravity's 180s MCP tool timeout and can be polled cleanly with `colibri_job_status`.
 4. **On-demand model profile switching (optional):** Supports multiple pre-staged Colibri models (e.g., `standard` default + an optional fallback profile in `profiles.json`) with authoritative `/v1/models` detection and automatic VRAM swapping on port `8000`.
-5. **Isolated Docker RE sandbox (optional):** Bundled `sandbox/` Dockerfile and `docker-compose.yml` for running `colibri_agent` (Claude Code CLI + `gcc`/`clang`/`gdb`/`objdump`/`readelf`/`strace`) confined strictly to `/workspace`.
+5. **Automatic idle parking (VRAM-friendly):** Automatically parks Colibri after 5 minutes (`COLIBRI_IDLE_TIMEOUT=300`) of zero active/queued requests — flushing `.coli_usage`, resetting next boot to `standard`, and releasing GPU VRAM/RAM until the next offload wakes it up automatically.
+6. **Isolated Docker RE sandbox (optional):** Bundled `sandbox/` Dockerfile and `docker-compose.yml` for running `colibri_agent` (Claude Code CLI + `gcc`/`clang`/`gdb`/`objdump`/`readelf`/`strace`) confined strictly to `/workspace`.
 
 ---
 
@@ -75,6 +76,7 @@ By default, the MCP server auto-detects Colibri's standard setup home (`%LOCALAP
 | `COLI_SCRIPT` | Read from `setup.json` | Explicit fallback path to Colibri's `coli` launcher |
 | `COLIBRI_TASK_NAME` | `ColibriLocalServer` | Optional Windows Task Scheduler task name for job-independent server restarts (uses `templates/start-colibri.py`) |
 | `COLIBRI_SANDBOX_DIR` | `${PLUGIN_ROOT}/sandbox` | Directory containing `docker-compose.yml` for `colibri_agent` |
+| `COLIBRI_IDLE_TIMEOUT` | `300` (5 min) | Seconds of inactivity before gracefully auto-parking Colibri to free VRAM (`0` disables auto-park; can also be placed in `setup.json`'s `env`) |
 | `COLIBRI_AUDIT_LOG` | `<COLI_SETUP_HOME>/logs/offload-audit.jsonl` | JSONL audit log (records metadata, `profile`, and `contextual_review` only — never raw file contents) |
 
 ### Optional: Multi-Profile Switching (`standard` + Fallback)

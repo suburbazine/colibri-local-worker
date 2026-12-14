@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "colibri-local-worker",
   "displayName": "Colibri Local Worker",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Offload binary-format analysis, hex-dump inspection, disassembly, and isolated sandboxed coding/RE tasks to a local Colibri LLM server while keeping Gemini strictly in the loop for contextual pre-flight and post-offload review.",
   "logo": "assets/logo.svg",
   "author": {

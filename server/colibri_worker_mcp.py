@@ -26,7 +26,7 @@ from pathlib import Path
 
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_NAME = "colibri-local-worker"
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.4.1"
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -662,6 +662,73 @@ def _apply_profile_to_args(args: list[str], prof: dict) -> list[str]:
     return out
 
 
+def _configured_idle_timeout() -> int:
+    raw = os.environ.get("COLIBRI_IDLE_TIMEOUT")
+    if not raw:
+        raw = str((_load_setup_cfg().get("env") or {}).get("COLIBRI_IDLE_TIMEOUT") or "").strip()
+    if not raw:
+        return 300
+    try:
+        return max(0, int(float(raw)))
+    except ValueError:
+        return 300
+
+
+def _idle_park_watchdog_for_proc(proc: subprocess.Popen, idle_timeout_s: int) -> None:
+    if idle_timeout_s <= 0:
+        return
+    ready_seen = False
+    last_active = time.monotonic()
+    last_counters: tuple[int, int, int, int] | None = None
+    poll_s = max(1.0, float(os.environ.get("COLIBRI_IDLE_POLL") or 15.0))
+
+    def _busy_and_counters(health: dict) -> tuple[bool, tuple[int, int, int, int]]:
+        sched = health.get("scheduler") or {}
+        active = int(sched.get("active") or 0)
+        queued = int(sched.get("queued") or 0)
+        live = health.get("live") or []
+        counters = (
+            int(sched.get("admitted") or 0),
+            int(sched.get("completed") or 0),
+            int(sched.get("failed") or 0),
+            int(sched.get("cancelled") or 0),
+        )
+        return (active > 0 or queued > 0 or len(live) > 0), counters
+
+    while proc.poll() is None:
+        time.sleep(poll_s)
+        if proc.poll() is not None:
+            return
+        ready, health = _colibri_ready()
+        if not ready:
+            continue
+        busy, counters = _busy_and_counters(health)
+        now = time.monotonic()
+        if not ready_seen:
+            ready_seen = True
+            last_active = now
+            last_counters = counters
+            continue
+        if busy or counters != last_counters:
+            last_active = now
+            last_counters = counters
+            continue
+        if now - last_active >= idle_timeout_s:
+            ready2, health2 = _colibri_ready()
+            if ready2:
+                busy2, counters2 = _busy_and_counters(health2)
+                if busy2 or counters2 != last_counters:
+                    last_active = time.monotonic()
+                    last_counters = counters2
+                    continue
+            _log(f"auto-parking Colibri after {int(now - last_active)}s idle (threshold={idle_timeout_s}s)")
+            _write_active_profile(None)
+            stop_res = _stop_colibri_processes(force=False)
+            if not stop_res.get("stopped"):
+                _stop_colibri_processes(force=True)
+            return
+
+
 def _spawn_direct_from_setup(profile_name: str | None = None) -> subprocess.Popen:
     setup_json = Path(COLI_SETUP_HOME) / "setup.json"
     if not setup_json.is_file():
@@ -738,6 +805,14 @@ def _spawn_direct_from_setup(profile_name: str | None = None) -> subprocess.Pope
     _MANAGED_PROCS[:] = [p for p in _MANAGED_PROCS if p.poll() is None]
     _MANAGED_PROCS.append(proc)
     threading.Thread(target=proc.wait, name=f"reap-coli-{proc.pid}", daemon=True).start()
+    idle_timeout_s = _configured_idle_timeout()
+    if idle_timeout_s > 0:
+        threading.Thread(
+            target=_idle_park_watchdog_for_proc,
+            args=(proc, idle_timeout_s),
+            name=f"idle-park-coli-{proc.pid}",
+            daemon=True,
+        ).start()
     return proc
 
 
@@ -1155,6 +1230,7 @@ def handle_status(args: dict, _notify) -> dict:
         "wedged_reason": wedged_reason,
         "launch_method": launch_method,
         "scheduled_task_installed": _scheduled_task_exists(),
+        "idle_timeout_seconds": _configured_idle_timeout(),
         "active_profile": active_profile,
         "available_profiles": avail_profiles,
         "model_id": model_id,
